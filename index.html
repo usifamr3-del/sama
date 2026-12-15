@@ -49,7 +49,12 @@ body{background:linear-gradient(135deg,#667eea,#764ba2);height:100dvh;display:fl
 .message.received{align-self:flex-start;background:#fff;border-top-left-radius:3px}
 .msg-text{font-size:15px;line-height:1.4}
 .msg-time{font-size:10px;color:#667781;margin-top:3px;text-align:left;direction:ltr}
-.tick{margin-right:3px;font-weight:bold}
+.tick{margin-right:3px;font-weight:bold;font-size:12px}
+.preview.typing{color:#25d366;font-weight:bold}
+.message.typing{display:flex;gap:4px;padding:12px 14px;width:fit-content}
+.typing i{width:7px;height:7px;border-radius:50%;background:#8696a0;animation:bn 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes bn{0%,60%,100%{transform:translateY(0);opacity:.5}30%{transform:translateY(-4px);opacity:1}}
 .emojis{display:none;flex-wrap:wrap;gap:4px;background:#fff;padding:8px;border-top:1px solid #eee}
 .emojis span{font-size:24px;cursor:pointer;padding:2px 4px}
 .input-area{background:#f0f2f5;padding:10px;display:flex;gap:8px;align-items:center}
@@ -112,7 +117,7 @@ const db = firebase.database(), TS = firebase.database.ServerValue.TIMESTAMP;
 const $ = id => document.getElementById(id);
 const cidOf = (a, b) => [a, b].sort().join('__');
 let me = '', cur = null, cid = '', profiles = {}, online = {}, lastseen = {}, unread = {}, last = {};
-let known = null, offs = [], otherRead = 0, lastDay = '', typingOn = false, typingT, otherTyping = false, actx;
+let known = null, offs = [], otherRead = 0, otherDel = 0, typingAll = {}, acked = new Set(), lastDay = '', typingOn = false, typingT, otherTyping = false, actx;
 
 function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2800); }
 function beep() {
@@ -181,11 +186,13 @@ function start(name, hash) {
   db.ref('presence').on('value', s => { online = s.val() || {}; renderUsers(); updateHeader(); });
   db.ref('lastseen').on('value', s => { lastseen = s.val() || {}; updateHeader(); });
   db.ref('last/' + me).on('value', s => { last = s.val() || {}; renderUsers(); });
+  db.ref('typing').on('value', s => { typingAll = s.val() || {}; otherTyping = !!cur && typingFrom(cur); updateHeader(); updateBubble(); renderUsers(); });
 
   const nref = db.ref('notify/' + me);
   nref.on('value', s => {
     const v = s.val() || {}, keys = Object.keys(v);
     unread = {};
+    keys.forEach(k => { if (!acked.has(k)) { acked.add(k); db.ref('delivered/' + cidOf(me, v[k].from) + '/' + me).set(TS); } });
     keys.forEach(k => {
       const n = v[k];
       if (n.from === cur && !document.hidden) { nref.child(k).remove(); return; }
@@ -239,13 +246,16 @@ function renderUsers() {
     it.querySelector('.user-name').textContent = u;
     const l = last[u];
     it.querySelector('.ptime').textContent = l ? listTime(l.time) : '';
-    it.querySelector('.preview').textContent = l ? (l.from === me ? '✓ ' : '') + l.text : (online[u] ? 'متصل الآن' : 'ابدأ محادثة');
+    const pv = it.querySelector('.preview');
+    if (typingFrom(u)) { pv.textContent = 'يكتب الآن...'; pv.classList.add('typing'); }
+    else pv.textContent = l ? (l.from === me ? '✓ ' : '') + l.text : (online[u] ? 'متصل الآن' : 'ابدأ محادثة');
     if (unread[u]) { const b = it.querySelector('.badge'); b.style.display = 'flex'; b.textContent = unread[u]; }
     it.onclick = () => openChat(u);
     list.appendChild(it);
   });
 }
 
+const typingFrom = u => !!(typingAll[cidOf(me, u)] && typingAll[cidOf(me, u)][u]);
 function updateHeader() {
   if (!cur) return;
   let t;
@@ -259,15 +269,15 @@ function listen(ref, ev, fn) { ref.on(ev, fn); offs.push(() => ref.off(ev, fn));
 
 function openChat(user) {
   detach(); stopTyping();
-  cur = user; cid = cidOf(me, user); otherRead = 0; lastDay = ''; otherTyping = false;
+  cur = user; cid = cidOf(me, user); otherRead = 0; otherDel = 0; lastDay = ''; otherTyping = typingFrom(user);
   $('appScreen').classList.add('in-chat');
   $('noChat').style.display = 'none'; $('chatView').style.display = 'flex';
   $('chatName').textContent = user; $('chatAvatar').textContent = user.charAt(0).toUpperCase();
-  $('messages').innerHTML = '';
+  $('messages').innerHTML = ''; updateBubble();
   clearNotify(); markRead(); updateHeader(); renderUsers();
   listen(db.ref('chats/' + cid).orderByChild('time').limitToLast(200), 'child_added', s => addMsg(s.val()));
   listen(db.ref('reads/' + cid + '/' + user), 'value', s => { otherRead = s.val() || 0; updateTicks(); });
-  listen(db.ref('typing/' + cid + '/' + user), 'value', s => { otherTyping = !!s.val(); updateHeader(); });
+  listen(db.ref('delivered/' + cid + '/' + user), 'value', s => { otherDel = s.val() || 0; updateTicks(); });
   if (innerWidth > 768) $('msgInput').focus();
 }
 function closeChat() {
@@ -312,15 +322,18 @@ function addMsg(m) {
   const x = document.createElement('div'); x.className = 'msg-text'; x.textContent = m.text;
   const tm = document.createElement('div'); tm.className = 'msg-time'; tm.textContent = hm(t);
   if (mine) { const k = document.createElement('span'); k.className = 'tick'; tm.appendChild(k); }
-  el.append(x, tm); c.appendChild(el); c.scrollTop = c.scrollHeight;
+  el.append(x, tm); c.appendChild(el); if (bub.parentNode === c) c.appendChild(bub); c.scrollTop = c.scrollHeight;
   if (!mine) markRead(); else updateTicks();
 }
 function updateTicks() {
   document.querySelectorAll('.message.sent').forEach(el => {
-    const k = el.querySelector('.tick'), r = +el.dataset.t <= otherRead;
-    k.textContent = r ? '✓✓' : '✓'; k.style.color = r ? '#34b7f1' : '#8696a0';
+    const k = el.querySelector('.tick'), t = +el.dataset.t, r = t <= otherRead, d = r || t <= otherDel;
+    k.textContent = d ? '✓✓' : '✓'; k.style.color = r ? '#34b7f1' : '#8696a0';
   });
 }
+
+const bub = document.createElement('div'); bub.className = 'message received typing'; bub.innerHTML = '<i></i><i></i><i></i>';
+function updateBubble() { const c = $('messages'); if (otherTyping && cur) { c.appendChild(bub); c.scrollTop = c.scrollHeight; } else bub.remove(); }
 
 const EMO = '😀😂😍🥰😘😎🤔😢😭😡👍👎🙏👏💪🔥❤️💔🎉✨😴🤝👋🙈😅🤣😉😇🥳😱'.match(/\p{Extended_Pictographic}(\uFE0F)?/gu);
 EMO.forEach(e => { const s = document.createElement('span'); s.textContent = e; s.onclick = () => { $('msgInput').value += e; $('msgInput').focus(); onType(); }; $('emojis').appendChild(s); });
