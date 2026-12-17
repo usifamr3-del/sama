@@ -4,8 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#111827">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="u&S">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
 <title>u&S</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;font-family:'Segoe UI',Tahoma,sans-serif}
@@ -58,8 +62,8 @@ body{background:linear-gradient(135deg,#667eea,#764ba2);height:100dvh;display:fl
 .emojis{display:none;flex-wrap:wrap;gap:4px;background:#fff;padding:8px;border-top:1px solid #eee}
 .emojis span{font-size:24px;cursor:pointer;padding:2px 4px}
 .input-area{background:#f0f2f5;padding:10px;display:flex;gap:8px;align-items:center}
-#msgInput{flex:1;padding:12px 18px;border:none;border-radius:25px;font-size:16px;outline:none}
-.send-btn,.emo-btn{width:42px;height:42px;border:none;border-radius:50%;cursor:pointer;font-size:20px}
+#msgInput{flex:1;min-width:0;padding:12px 18px;border:none;border-radius:25px;font-size:16px;outline:none}
+.send-btn,.emo-btn{width:42px;height:42px;border:none;border-radius:50%;cursor:pointer;font-size:20px;flex-shrink:0}
 .send-btn{background:#667eea;color:#fff}.emo-btn{background:none;font-size:24px}
 .toast{position:fixed;top:20px;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:12px 25px;border-radius:25px;opacity:0;transition:opacity .3s;z-index:1000;pointer-events:none;max-width:90%}
 .toast.show{opacity:1}
@@ -100,10 +104,19 @@ body{color:#e6e9f2}
 /* voice notes */
 #recCancel{display:none}
 .recording #recCancel{display:block}
-.recording #emoBtn,.recording #sendBtn{display:none}
+.recording #emoBtn,.recording #sendBtn,.recording #attBtn{display:none}
 .recording #micRec{background:#e5484d}
 .message audio{display:block;width:240px;max-width:100%}
 .message.voice{width:270px;flex-shrink:0}
+/* media */
+.message.media{padding:4px 4px 8px;width:fit-content}
+.message.media .msg-time{padding:0 8px}
+.message .mimg,.message .mvid{display:block;max-width:100%;width:260px;max-height:340px;border-radius:9px;background:#1c2536;object-fit:contain}
+.message .mph{width:260px;max-width:100%;height:140px;display:flex;align-items:center;justify-content:center;font-size:13px;color:#94a0b8;border-radius:9px;background:#1c2536}
+.mimg{cursor:zoom-in}
+.viewer{display:none;position:fixed;inset:0;z-index:950;background:rgba(0,0,0,.92);align-items:center;justify-content:center}
+.viewer.show{display:flex}
+.viewer img{max-width:100%;max-height:100%;object-fit:contain}
 </style>
 </head>
 <body>
@@ -137,6 +150,8 @@ body{color:#e6e9f2}
         <div class="emojis" id="emojis"></div>
         <div class="input-area">
           <button class="emo-btn" id="emoBtn">😊</button>
+          <button class="emo-btn" id="attBtn" title="صورة أو فيديو" aria-label="إرسال صورة أو فيديو">📎</button>
+          <input type="file" id="fileInput" accept="image/*,video/*" hidden>
           <input type="text" id="msgInput" placeholder="اكتب رسالة..." autocomplete="off">
           <button class="emo-btn" id="recCancel" title="إلغاء التسجيل" aria-label="إلغاء التسجيل">🗑️</button>
           <button class="send-btn" id="micRec" title="رسالة صوتية" aria-label="تسجيل أو إرسال رسالة صوتية">🎤</button>
@@ -157,6 +172,7 @@ body{color:#e6e9f2}
     <button class="red" id="hangBtn">إنهاء</button>
   </div>
 </div>
+<div class="viewer" id="viewer"><img id="viewerImg" alt=""></div>
 <div class="toast" id="toast"></div>
 
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
@@ -383,10 +399,12 @@ function sysNotify(n) {
 function setTitle() {
   const n = Object.values(unread).reduce((a, b) => a + b, 0);
   document.title = (n ? '(' + n + ') ' : '') + 'u&S - محادثات';
+  if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
 }
 function logout() {
   endCall();
   try { localStorage.removeItem('us_session'); } catch (e) {}
+  if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
   db.ref('presence/' + me).remove(); db.ref('lastseen/' + me).set(TS).then(() => location.reload());
 }
 
@@ -491,12 +509,60 @@ async function toggleRec() {
     }, 1000);
   } catch (e) { if (rec === r) { stopRec(false); toast('⚠️ اسمح للتطبيق يستخدم المايك'); } }
 }
-function pushMsg(peer, text, audio) {
+function pushMsg(peer, text, audio, media) {
   const m = { from: me, text, time: TS }, id = cidOf(me, peer);
-  db.ref('chats/' + id).push(audio ? { ...m, audio } : m).catch(() => toast('❌ الرسالة ماتبعتتش'));
+  const full = audio ? { ...m, audio } : media ? { ...m, media } : m;
+  db.ref('chats/' + id).push(full).catch(() => toast('❌ الرسالة ماتبعتتش'));
   db.ref('notify/' + peer).push(m);
   db.ref('last/' + me + '/' + peer).set(m);
   db.ref('last/' + peer + '/' + me).set(m);
+}
+
+// ===== الصور والفيديوهات =====
+const MAX_VIDEO = 6 * 1024 * 1024; // 6MB (حد قاعدة البيانات ~10MB بعد التحويل لـ base64)
+const mediaCache = new Map();
+function readDataURL(file) {
+  return new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(file); });
+}
+async function compressImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    return cv.toDataURL('image/jpeg', .78);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function sendMedia(file) {
+  if (!file || !cur) return;
+  const peer = cur, id = cidOf(me, peer);
+  const isImg = file.type.startsWith('image/'), isVid = file.type.startsWith('video/');
+  if (!isImg && !isVid) return toast('⚠️ الملف لازم يكون صورة أو فيديو');
+  if (isVid && file.size > MAX_VIDEO) return toast('⚠️ الفيديو كبير، الحد الأقصى 6 ميجا (حوالي 10 ثواني)');
+  toast('⏳ جاري الإرسال...');
+  try {
+    const data = isImg ? await compressImage(file) : await readDataURL(file);
+    const ref = db.ref('media/' + id).push();
+    await ref.set({ data });
+    pushMsg(peer, isImg ? '📷 صورة' : '🎥 فيديو', null, { k: ref.key, t: isImg ? 'image' : 'video' });
+  } catch (e) { toast('❌ ماتبعتتش، جرب تاني'); }
+}
+function loadMedia(box, chatId, md) {
+  const key = chatId + '/' + md.k;
+  const show = data => {
+    const x = document.createElement(md.t === 'video' ? 'video' : 'img');
+    if (md.t === 'video') { x.className = 'mvid'; x.controls = true; x.playsInline = true; x.preload = 'metadata'; }
+    else { x.className = 'mimg'; x.onclick = () => { $('viewerImg').src = data; $('viewer').classList.add('show'); }; }
+    x.src = data; box.replaceWith(x);
+    const c = $('messages'); if (c.scrollHeight - c.scrollTop - c.clientHeight < 600) x.onload = x.onloadedmetadata = () => { c.scrollTop = c.scrollHeight; };
+  };
+  if (mediaCache.has(key)) return show(mediaCache.get(key));
+  db.ref('media/' + chatId + '/' + md.k + '/data').once('value').then(s => {
+    const d = s.val(); if (!d) { box.textContent = '⚠️ الملف مش موجود'; return; }
+    mediaCache.set(key, d); show(d);
+  }).catch(() => { box.textContent = '❌ فشل التحميل'; });
 }
 
 function sendMessage() {
@@ -521,9 +587,15 @@ function addMsg(m) {
   if (day !== lastDay) { lastDay = day; const d = document.createElement('div'); d.className = 'day'; d.textContent = dayLabel(t); c.appendChild(d); }
   const el = document.createElement('div'), mine = m.from === me;
   el.className = 'message ' + (mine ? 'sent' : 'received'); el.dataset.t = t;
-  const x = document.createElement(m.audio ? 'audio' : 'div');
-  if (m.audio) { x.controls = true; x.preload = 'metadata'; x.src = m.audio; el.classList.add('voice'); }
-  else { x.className = 'msg-text'; x.textContent = m.text; }
+  let x;
+  if (m.media) {
+    x = document.createElement('div'); x.className = 'mph'; x.textContent = '⏳ جاري التحميل...';
+    el.classList.add('media'); loadMedia(x, cid, m.media);
+  } else {
+    x = document.createElement(m.audio ? 'audio' : 'div');
+    if (m.audio) { x.controls = true; x.preload = 'metadata'; x.src = m.audio; el.classList.add('voice'); }
+    else { x.className = 'msg-text'; x.textContent = m.text; }
+  }
   const tm = document.createElement('div'); tm.className = 'msg-time'; tm.textContent = hm(t);
   if (mine) { const k = document.createElement('span'); k.className = 'tick'; tm.appendChild(k); }
   el.append(x, tm); c.appendChild(el); if (bub.parentNode === c) c.appendChild(bub); c.scrollTop = c.scrollHeight;
@@ -548,6 +620,9 @@ $('callBtn').onclick = startCall; $('acceptBtn').onclick = acceptCall; $('hangBt
 $('micBtn').onclick = () => toggleTrack('audio', 'micBtn', 'كتم الصوت', 'تشغيل الصوت');
 $('camBtn').onclick = () => toggleTrack('video', 'camBtn', 'قفل الكاميرا', 'فتح الكاميرا');
 $('sendBtn').onclick = sendMessage; $('micRec').onclick = toggleRec; $('recCancel').onclick = () => stopRec(false); $('backBtn').onclick = closeChat;
+$('attBtn').onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; sendMedia(f); };
+$('viewer').onclick = () => { $('viewer').classList.remove('show'); $('viewerImg').src = ''; };
 $('notifBtn').onclick = () => Notification.requestPermission().then(p => { if (p === 'granted') { $('notifBtn').style.display = 'none'; toast('✅ الإشعارات اتفعلت'); } });
 $('passInput').addEventListener('keypress', e => e.key === 'Enter' && signIn());
 $('msgInput').addEventListener('keypress', e => e.key === 'Enter' && sendMessage());
