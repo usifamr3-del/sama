@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#667eea">
+<meta name="theme-color" content="#111827">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg">
 <title>u&S</title>
@@ -68,6 +68,42 @@ body{background:linear-gradient(135deg,#667eea,#764ba2);height:100dvh;display:fl
 .sidebar{width:100%}.chat-area{display:none}
 .app-screen.in-chat .sidebar{display:none}.app-screen.in-chat .chat-area{display:flex}
 .back{display:block}}
+/* dark mode */
+:root{color-scheme:dark}
+body,.login-screen{background:linear-gradient(135deg,#0d1020,#1d1538)}
+body{color:#e6e9f2}
+.app,.sidebar,.emojis{background:#111827}
+.sidebar,.emojis{border-color:#263044}
+.sidebar-header,.chat-header{background:#1b2338;color:#fff}
+.user-item{border-color:#1f2937}.user-item:hover{background:#1a2234}.user-item.active{background:#252f4d}
+.avatar.on::after{border-color:#111827}
+.ptime,.preview,.msg-time,.no-chat{color:#94a0b8}
+.chat-area{background:#0a0f1a}
+.day,.message.received{background:#1c2536;color:#e6e9f2}
+.day{color:#94a0b8}
+.message.sent{background:#37357a;color:#fff}.message.sent .msg-time{color:#c3c5ee}
+.input-area{background:#111827}
+#msgInput,.login-screen input{background:#222c40;color:#fff}
+.login-screen button{background:#7c8cf8;color:#0d1020}
+.login-screen button.alt{background:transparent;color:#fff}
+/* video call */
+.call-btn{margin-inline-start:auto;background:#2c3654;border:none;border-radius:50%;width:42px;height:42px;font-size:20px;cursor:pointer}
+.call{display:none;position:fixed;inset:0;z-index:900;background:#05070d;color:#fff}
+.call.show{display:block}
+#remoteVideo{width:100%;height:100%;object-fit:contain}
+#localVideo{position:absolute;top:calc(70px + env(safe-area-inset-top));left:14px;width:28%;max-width:200px;border-radius:12px;transform:scaleX(-1);background:#1c2536}
+.call-info{position:absolute;top:calc(20px + env(safe-area-inset-top));width:100%;text-align:center;font-size:18px;text-shadow:0 1px 4px #000}
+.call-btns{position:absolute;bottom:calc(24px + env(safe-area-inset-bottom));width:100%;display:flex;justify-content:center;gap:14px}
+.call-btns button{border:none;border-radius:30px;padding:14px 22px;font-size:16px;cursor:pointer;background:#2c3654;color:#fff}
+.call-btns .red{background:#e5484d}.call-btns .green{background:#1f9d55}
+.call-btns [hidden]{display:none}
+/* voice notes */
+#recCancel{display:none}
+.recording #recCancel{display:block}
+.recording #emoBtn,.recording #sendBtn{display:none}
+.recording #micRec{background:#e5484d}
+.message audio{display:block;width:240px;max-width:100%}
+.message.voice{width:270px;flex-shrink:0}
 </style>
 </head>
 <body>
@@ -95,16 +131,30 @@ body{background:linear-gradient(135deg,#667eea,#764ba2);height:100dvh;display:fl
           <button class="back" id="backBtn">→</button>
           <div class="avatar" id="chatAvatar"></div>
           <div><h3 id="chatName"></h3><div id="chatSub"></div></div>
+          <button class="call-btn" id="callBtn" title="مكالمة فيديو" aria-label="مكالمة فيديو">📹</button>
         </div>
         <div class="messages" id="messages"></div>
         <div class="emojis" id="emojis"></div>
         <div class="input-area">
           <button class="emo-btn" id="emoBtn">😊</button>
           <input type="text" id="msgInput" placeholder="اكتب رسالة..." autocomplete="off">
+          <button class="emo-btn" id="recCancel" title="إلغاء التسجيل" aria-label="إلغاء التسجيل">🗑️</button>
+          <button class="send-btn" id="micRec" title="رسالة صوتية" aria-label="تسجيل أو إرسال رسالة صوتية">🎤</button>
           <button class="send-btn" id="sendBtn">➤</button>
         </div>
       </div>
     </div>
+  </div>
+</div>
+<div class="call" id="callScreen">
+  <video id="remoteVideo" autoplay playsinline></video>
+  <video id="localVideo" autoplay playsinline muted></video>
+  <div class="call-info" id="callInfo"></div>
+  <div class="call-btns">
+    <button class="green" id="acceptBtn">رد</button>
+    <button id="micBtn">كتم الصوت</button>
+    <button id="camBtn">قفل الكاميرا</button>
+    <button class="red" id="hangBtn">إنهاء</button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -188,6 +238,7 @@ function start(name, hash) {
   db.ref('last/' + me).on('value', s => { last = s.val() || {}; renderUsers(); });
   db.ref('typing').on('value', s => { typingAll = s.val() || {}; otherTyping = !!cur && typingFrom(cur); updateHeader(); updateBubble(); renderUsers(); });
 
+  listenCalls();
   const nref = db.ref('notify/' + me);
   nref.on('value', s => {
     const v = s.val() || {}, keys = Object.keys(v);
@@ -213,6 +264,115 @@ function start(name, hash) {
   });
 }
 
+// ===== مكالمات الفيديو (WebRTC + Firebase للإشارة) =====
+const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+let call = null;
+
+function showCall(info, incoming) {
+  $('callScreen').classList.add('show');
+  $('callInfo').textContent = info;
+  $('acceptBtn').hidden = !incoming;
+  $('micBtn').hidden = $('camBtn').hidden = incoming;
+  $('micBtn').textContent = 'كتم الصوت'; $('camBtn').textContent = 'قفل الكاميرا';
+}
+function newCall(id, peer, callee) {
+  stopRec(false);
+  const c = call = { id, peer, callee, ref: db.ref('rtc/' + id), slot: db.ref('calls/' + callee), offs: [] };
+  return c;
+}
+function watch(c, path, ev, fn) {
+  const r = c.ref.child(path), h = r.on(ev, fn, () => endCall('❌ قاعدة البيانات رفضت المكالمة'));
+  c.offs.push(() => r.off(ev, h));
+}
+function armCleanup(c) { c.ref.child('end').onDisconnect().set(true); c.slot.onDisconnect().remove(); }
+function endCall(msg) {
+  const c = call; if (!c) return;
+  call = null;
+  clearTimeout(c.timer); clearInterval(c.ring);
+  c.offs.forEach(f => f());
+  if (c.pc) c.pc.close();
+  if (c.stream) c.stream.getTracks().forEach(t => t.stop());
+  $('localVideo').srcObject = $('remoteVideo').srcObject = null;
+  $('callScreen').classList.remove('show');
+  c.ref.child('end').onDisconnect().cancel(); c.slot.onDisconnect().cancel();
+  c.ref.set({ end: true }).catch(() => {});
+  c.slot.transaction(v => (v && v.id === c.id ? null : v)).catch(() => {});
+  if (msg) toast(msg);
+}
+async function setupPeer(c, mine, theirs) {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  if (call !== c) { stream.getTracks().forEach(t => t.stop()); return false; }
+  c.stream = stream; $('localVideo').srcObject = stream;
+  const pc = c.pc = new RTCPeerConnection(ICE);
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  pc.ontrack = e => { $('remoteVideo').srcObject = e.streams[0]; };
+  pc.onicecandidate = e => { if (e.candidate && call === c) c.ref.child(mine).push(e.candidate.toJSON()); };
+  pc.onconnectionstatechange = () => {
+    if (call !== c) return;
+    if (pc.connectionState === 'connected') { clearTimeout(c.timer); $('callInfo').textContent = c.peer; }
+    if (pc.connectionState === 'failed') endCall('❌ الاتصال فشل');
+  };
+  c.listenIce = () => watch(c, theirs, 'child_added', s => pc.addIceCandidate(s.val()).catch(() => {}));
+  return true;
+}
+const callError = e => endCall(e && e.name && /NotAllowed|NotFound|NotReadable/.test(e.name) ? '⚠️ اسمح للتطبيق يستخدم الكاميرا والمايك' : '❌ المكالمة ماتمتش');
+
+async function startCall() {
+  if (!cur || call) return;
+  if (!online[cur]) return toast('⚠️ ' + cur + ' مش متصل دلوقتي');
+  const c = newCall(db.ref('rtc').push().key, cur, cur);
+  showCall('بنتصل بـ ' + c.peer + '...', false);
+  c.timer = setTimeout(() => endCall('مفيش رد'), 40000);
+  try {
+    if (!(await setupPeer(c, 'a', 'b'))) return;
+    const offer = await c.pc.createOffer();
+    await c.pc.setLocalDescription(offer);
+    await c.ref.child('offer').set({ type: offer.type, sdp: offer.sdp });
+    const res = await c.slot.transaction(v => (v ? undefined : { id: c.id, from: me }));
+    if (!res.committed) return call === c && endCall(c.peer + ' في مكالمة تانية');
+    if (call !== c) return c.slot.remove();
+    armCleanup(c);
+    watch(c, 'end', 'value', s => { if (s.val()) endCall('المكالمة انتهت'); });
+    watch(c, 'answer', 'value', async s => {
+      if (!s.val() || c.pc.currentRemoteDescription) return;
+      try { await c.pc.setRemoteDescription(s.val()); c.listenIce(); } catch (e) { callError(e); }
+    });
+  } catch (e) { if (call === c) callError(e); }
+}
+async function acceptCall() {
+  const c = call; if (!c || c.pc || c.accepting) return;
+  c.accepting = true; clearInterval(c.ring);
+  showCall('جاري الاتصال...', false);
+  try {
+    if (!(await setupPeer(c, 'b', 'a'))) return;
+    const offer = (await c.ref.child('offer').once('value')).val();
+    if (call !== c) return;
+    await c.pc.setRemoteDescription(offer);
+    const answer = await c.pc.createAnswer();
+    await c.pc.setLocalDescription(answer);
+    await c.ref.child('answer').set({ type: answer.type, sdp: answer.sdp });
+    c.listenIce();
+  } catch (e) { if (call === c) callError(e); }
+}
+function listenCalls() {
+  db.ref('calls/' + me).on('value', s => {
+    const v = s.val();
+    if (!v) { if (call && call.callee === me) endCall('المكالمة انتهت'); return; }
+    if (call) return;
+    const c = newCall(v.id, v.from, me);
+    showCall(v.from + ' بيتصل بيك 📹', true);
+    armCleanup(c);
+    watch(c, 'end', 'value', x => { if (x.val()) endCall('المكالمة انتهت'); });
+    beep(); c.ring = setInterval(beep, 1500);
+    c.timer = setTimeout(() => endCall('مكالمة فائتة من ' + v.from), 45000);
+    if (document.hidden) sysNotify({ from: v.from, text: '📹 مكالمة فيديو' });
+  });
+}
+function toggleTrack(kind, btn, on, off) {
+  const t = call && call.stream && call.stream.getTracks().find(x => x.kind === kind); if (!t) return;
+  t.enabled = !t.enabled; $(btn).textContent = t.enabled ? on : off;
+}
+
 function sysNotify(n) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   const o = { body: n.text, tag: n.from, renotify: true, icon: 'icon.svg' };
@@ -225,6 +385,7 @@ function setTitle() {
   document.title = (n ? '(' + n + ') ' : '') + 'u&S - محادثات';
 }
 function logout() {
+  endCall();
   try { localStorage.removeItem('us_session'); } catch (e) {}
   db.ref('presence/' + me).remove(); db.ref('lastseen/' + me).set(TS).then(() => location.reload());
 }
@@ -268,7 +429,7 @@ function detach() { offs.forEach(f => f()); offs = []; }
 function listen(ref, ev, fn) { ref.on(ev, fn); offs.push(() => ref.off(ev, fn)); }
 
 function openChat(user) {
-  detach(); stopTyping();
+  detach(); stopTyping(); stopRec(false);
   cur = user; cid = cidOf(me, user); otherRead = 0; otherDel = 0; lastDay = ''; otherTyping = typingFrom(user);
   $('appScreen').classList.add('in-chat');
   $('noChat').style.display = 'none'; $('chatView').style.display = 'flex';
@@ -281,7 +442,7 @@ function openChat(user) {
   if (innerWidth > 768) $('msgInput').focus();
 }
 function closeChat() {
-  detach(); stopTyping(); cur = null;
+  detach(); stopTyping(); stopRec(false); cur = null;
   $('appScreen').classList.remove('in-chat'); $('chatView').style.display = 'none'; $('noChat').style.display = 'flex';
   renderUsers();
 }
@@ -293,14 +454,55 @@ function clearNotify() {
 }
 function markRead() { if (cur && !document.hidden) db.ref('reads/' + cid + '/' + me).set(TS); }
 
+// ===== الرسائل الصوتية =====
+let rec = null;
+function recUI(on) {
+  document.querySelector('.input-area').classList.toggle('recording', on);
+  $('micRec').textContent = on ? '➤' : '🎤';
+  $('msgInput').disabled = on; $('msgInput').placeholder = on ? 'جاري التسجيل 0:00' : 'اكتب رسالة...';
+}
+function stopRec(send) {
+  const r = rec; if (!r) return;
+  rec = null; r.send = send; clearInterval(r.timer); recUI(false);
+  if (r.mr) { r.mr.stop(); r.stream.getTracks().forEach(t => t.stop()); }
+}
+async function toggleRec() {
+  if (rec) { if (rec.mr) stopRec(true); return; }
+  if (!cur || call) return;
+  if (!window.MediaRecorder) return toast('⚠️ المتصفح ده مش بيدعم التسجيل');
+  const r = rec = { peer: cur, chunks: [] };
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (rec !== r) return stream.getTracks().forEach(t => t.stop());
+    r.stream = stream;
+    r.mr = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+    r.mr.ondataavailable = e => { if (e.data.size) r.chunks.push(e.data); };
+    r.mr.onstop = () => {
+      if (!r.send || !r.chunks.length) return;
+      const f = new FileReader();
+      f.onload = () => pushMsg(r.peer, '🎤 رسالة صوتية', f.result);
+      f.readAsDataURL(new Blob(r.chunks, { type: r.mr.mimeType }));
+    };
+    r.mr.start(); recUI(true);
+    let sec = 0;
+    r.timer = setInterval(() => {
+      sec++; $('msgInput').placeholder = 'جاري التسجيل ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+      if (sec >= 60) stopRec(true);
+    }, 1000);
+  } catch (e) { if (rec === r) { stopRec(false); toast('⚠️ اسمح للتطبيق يستخدم المايك'); } }
+}
+function pushMsg(peer, text, audio) {
+  const m = { from: me, text, time: TS }, id = cidOf(me, peer);
+  db.ref('chats/' + id).push(audio ? { ...m, audio } : m).catch(() => toast('❌ الرسالة ماتبعتتش'));
+  db.ref('notify/' + peer).push(m);
+  db.ref('last/' + me + '/' + peer).set(m);
+  db.ref('last/' + peer + '/' + me).set(m);
+}
+
 function sendMessage() {
   const input = $('msgInput'), text = input.value.trim();
   if (!text || !cur) return;
-  const m = { from: me, text, time: TS };
-  db.ref('chats/' + cid).push(m);
-  db.ref('notify/' + cur).push(m);
-  db.ref('last/' + me + '/' + cur).set(m);
-  db.ref('last/' + cur + '/' + me).set(m);
+  pushMsg(cur, text);
   input.value = ''; stopTyping(); input.focus();
 }
 function onType() {
@@ -319,7 +521,9 @@ function addMsg(m) {
   if (day !== lastDay) { lastDay = day; const d = document.createElement('div'); d.className = 'day'; d.textContent = dayLabel(t); c.appendChild(d); }
   const el = document.createElement('div'), mine = m.from === me;
   el.className = 'message ' + (mine ? 'sent' : 'received'); el.dataset.t = t;
-  const x = document.createElement('div'); x.className = 'msg-text'; x.textContent = m.text;
+  const x = document.createElement(m.audio ? 'audio' : 'div');
+  if (m.audio) { x.controls = true; x.preload = 'metadata'; x.src = m.audio; el.classList.add('voice'); }
+  else { x.className = 'msg-text'; x.textContent = m.text; }
   const tm = document.createElement('div'); tm.className = 'msg-time'; tm.textContent = hm(t);
   if (mine) { const k = document.createElement('span'); k.className = 'tick'; tm.appendChild(k); }
   el.append(x, tm); c.appendChild(el); if (bub.parentNode === c) c.appendChild(bub); c.scrollTop = c.scrollHeight;
@@ -340,7 +544,10 @@ EMO.forEach(e => { const s = document.createElement('span'); s.textContent = e; 
 $('emoBtn').onclick = () => { const p = $('emojis'); p.style.display = p.style.display === 'flex' ? 'none' : 'flex'; };
 
 $('loginBtn').onclick = signIn; $('regBtn').onclick = register; $('logoutBtn').onclick = logout;
-$('sendBtn').onclick = sendMessage; $('backBtn').onclick = closeChat;
+$('callBtn').onclick = startCall; $('acceptBtn').onclick = acceptCall; $('hangBtn').onclick = () => endCall();
+$('micBtn').onclick = () => toggleTrack('audio', 'micBtn', 'كتم الصوت', 'تشغيل الصوت');
+$('camBtn').onclick = () => toggleTrack('video', 'camBtn', 'قفل الكاميرا', 'فتح الكاميرا');
+$('sendBtn').onclick = sendMessage; $('micRec').onclick = toggleRec; $('recCancel').onclick = () => stopRec(false); $('backBtn').onclick = closeChat;
 $('notifBtn').onclick = () => Notification.requestPermission().then(p => { if (p === 'granted') { $('notifBtn').style.display = 'none'; toast('✅ الإشعارات اتفعلت'); } });
 $('passInput').addEventListener('keypress', e => e.key === 'Enter' && signIn());
 $('msgInput').addEventListener('keypress', e => e.key === 'Enter' && sendMessage());
